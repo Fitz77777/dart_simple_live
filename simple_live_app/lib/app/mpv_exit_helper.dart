@@ -7,12 +7,14 @@ import 'package:media_kit/generated/libmpv/bindings.dart';
 // ignore: implementation_imports
 import 'package:media_kit/src/player/native/core/native_library.dart';
 
-/// 在 Windows 进程退出前，显式让 mpv 核心停止所有内部线程。
+/// 在桌面端进程退出前，显式让 mpv 核心停止所有内部线程。
 ///
 /// media_kit 默认在 Player.dispose 后延迟 5 秒才调用 mpv_terminate_destroy。
-/// 关闭应用时进程在 5 秒内退出，mpv 内部线程仍在运行，DLL 卸载时会触发
-/// fast-fail（"快速异常检测失败"）。这里在渲染上下文已释放后，主动发送
-/// quit 并等待 MPV_EVENT_SHUTDOWN，确保核心线程在 DLL 卸载前结束。
+/// 关闭应用时进程在 5 秒内退出，mpv 内部线程仍在运行：
+/// - Windows 上 DLL 卸载时会触发 fast-fail（"快速异常检测失败"）；
+/// - macOS 上引擎/Dart 运行时先解体，mpv 线程回调到已卸载代码导致 SIGABRT。
+/// 这里在渲染上下文已释放后，主动发送 quit 并等待 MPV_EVENT_SHUTDOWN，
+/// 确保核心线程在进程退出前结束。
 class MpvExitHelper {
   static Future<void> shutdown(int handleAddress) async {
     final mpv = MPV(DynamicLibrary.open(NativeLibrary.path));

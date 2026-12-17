@@ -7,6 +7,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/log.dart';
+import 'package:simple_live_app/app/mpv_exit_helper.dart';
 import 'package:simple_live_app/modules/multi_room/multi_room_models.dart';
 import 'package:simple_live_app/services/mpv_options_service.dart';
 import 'package:simple_live_core/simple_live_core.dart';
@@ -207,12 +208,46 @@ class MultiRoomPlayerController extends GetxController {
     );
   }
 
+  bool _playerDisposedForExit = false;
+
+  /// 应用退出时先释放原生播放器，并等待 mpv 核心线程结束。
+  Future<void> closeForAppExit() async {
+    if (_playerDisposedForExit) {
+      return;
+    }
+    _playerDisposedForExit = true;
+    _disposed = true;
+    _loadGeneration += 1;
+    int? mpvHandle;
+    if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
+      try {
+        mpvHandle = await player.handle;
+      } catch (_) {}
+    }
+    try {
+      await player.stop();
+    } catch (e) {
+      Log.logPrint(e);
+    }
+    await player.dispose();
+    if (mpvHandle != null) {
+      try {
+        await MpvExitHelper.shutdown(mpvHandle);
+      } catch (e) {
+        Log.logPrint("mpv 核心退出失败: $e");
+      }
+    }
+  }
+
   @override
   void onClose() {
     _disposed = true;
     _loadGeneration += 1;
-    unawaited(player.stop());
-    unawaited(player.dispose());
+    if (!_playerDisposedForExit) {
+      _playerDisposedForExit = true;
+      unawaited(player.stop());
+      unawaited(player.dispose());
+    }
     super.onClose();
   }
 }

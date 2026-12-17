@@ -13,6 +13,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
 import 'package:simple_live_app/app/log.dart';
+import 'package:simple_live_app/app/mpv_exit_helper.dart';
 import 'package:simple_live_app/modules/iptv/parser/aggregated_channel.dart';
 import 'package:simple_live_app/modules/live_room/player/player_controller.dart'
     show
@@ -551,14 +552,51 @@ class IptvPlayerController extends GetxController {
     SmartDialog.showToast("快捷入口");
   }
 
-  @override
-  void onClose() {
+  bool _playerDisposed = false;
+
+  void _cancelPlayerTasks() {
     _hideTimer?.cancel();
     _bufferingTimer?.cancel();
     _probeCancelled = true;
     _probeDio?.close();
     _probeDio = null;
-    player.dispose();
+  }
+
+  /// 应用退出时先释放原生播放器，并在桌面端主动等待 mpv 核心线程结束。
+  Future<void> closeForAppExit() async {
+    _cancelPlayerTasks();
+    if (_playerDisposed) {
+      return;
+    }
+    _playerDisposed = true;
+    int? mpvHandle;
+    if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
+      try {
+        mpvHandle = await player.handle;
+      } catch (_) {}
+    }
+    try {
+      await player.stop();
+    } catch (e) {
+      Log.logPrint(e);
+    }
+    await player.dispose();
+    if (mpvHandle != null) {
+      try {
+        await MpvExitHelper.shutdown(mpvHandle);
+      } catch (e) {
+        Log.logPrint("mpv 核心退出失败: $e");
+      }
+    }
+  }
+
+  @override
+  void onClose() {
+    _cancelPlayerTasks();
+    if (!_playerDisposed) {
+      _playerDisposed = true;
+      player.dispose();
+    }
     if (isFullScreen.value) {
       // 页面在全屏状态被关闭时也要复原窗口/系统栏状态，异步收尾
       if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {

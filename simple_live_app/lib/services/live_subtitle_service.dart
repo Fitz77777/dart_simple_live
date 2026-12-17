@@ -7,6 +7,8 @@ import 'package:media_kit/media_kit.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:simple_live_app/app/controller/app_settings_controller.dart';
+import 'package:simple_live_app/app/log.dart';
+import 'package:simple_live_app/app/mpv_exit_helper.dart';
 import 'package:simple_live_app/services/local_storage_service.dart';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 
@@ -419,18 +421,23 @@ class LiveSubtitleService extends GetxService {
     unawaited(_stopRuntimeOnlyAndWait());
   }
 
-  Future<void> _stopRuntimeOnlyAndWait() {
-    return _trackRuntimeOperation(_stopRuntime(), _pendingStops);
+  Future<void> _stopRuntimeOnlyAndWait({bool waitForMpvCore = false}) {
+    return _trackRuntimeOperation(
+      _stopRuntime(waitForMpvCore: waitForMpvCore),
+      _pendingStops,
+    );
   }
 
-  Future<void> _stopRuntime() async {
+  Future<void> _stopRuntime({bool waitForMpvCore = false}) async {
     _previewTimer?.cancel();
     _previewTimer = null;
     _engineSubscription?.cancel();
     _engineSubscription = null;
     _desktopSubscription?.cancel();
     _desktopSubscription = null;
-    final desktopStop = _desktopEngine?.stop();
+    final desktopStop = _desktopEngine?.stop(
+      waitForMpvCore: waitForMpvCore,
+    );
     _desktopEngine = null;
     _activeDesktopKey = null;
     final mobileStop = engine?.stop();
@@ -447,22 +454,27 @@ class LiveSubtitleService extends GetxService {
     statusText.value = "";
   }
 
+  /// 应用退出时等待原生 mpv 核心线程结束，避免进程退出时发生竞争崩溃。
+  Future<void> stopForAppExit() => stopAndWait(waitForMpvCore: true);
+
   /// A room handoff must not start a new session while the previous engine's
   /// asynchronous stop can still change the shared subtitle service.
-  Future<void> stopAndWait() {
+  Future<void> stopAndWait({bool waitForMpvCore = false}) {
     final active = _roomHandoffStop;
     if (active != null) return active;
     // Publish the barrier before its async body can start another operation.
-    final stopping = Future<void>.microtask(_stopForRoomHandoff);
+    final stopping = Future<void>.microtask(
+      () => _stopForRoomHandoff(waitForMpvCore: waitForMpvCore),
+    );
     _roomHandoffStop = stopping;
     return stopping.whenComplete(() {
       if (identical(_roomHandoffStop, stopping)) _roomHandoffStop = null;
     });
   }
 
-  Future<void> _stopForRoomHandoff() async {
+  Future<void> _stopForRoomHandoff({bool waitForMpvCore = false}) async {
     await _waitForRuntimeOperations(_pendingSynchronizations);
-    final stopped = _stopRuntimeOnlyAndWait();
+    final stopped = _stopRuntimeOnlyAndWait(waitForMpvCore: waitForMpvCore);
     running.value = false;
     subtitleText.value = "";
     statusText.value = "";
@@ -830,14 +842,28 @@ class _DesktopLiveSubtitleEngine {
     return data;
   }
 
-  Future<void> stop() async {
+  Future<void> stop({bool waitForMpvCore = false}) async {
     _stopped = true;
     _pollTimer?.cancel();
     _pollTimer = null;
     await _audioFile?.close();
     _audioFile = null;
-    await _decoder?.dispose();
+    final decoder = _decoder;
     _decoder = null;
+    int? mpvHandle;
+    if (waitForMpvCore && decoder != null) {
+      try {
+        mpvHandle = await decoder.handle;
+      } catch (_) {}
+    }
+    await decoder?.dispose();
+    if (mpvHandle != null) {
+      try {
+        await MpvExitHelper.shutdown(mpvHandle);
+      } catch (e) {
+        Log.logPrint("mpv 核心退出失败: $e");
+      }
+    }
     _offlineRecognizer?.free();
     _offlineRecognizer = null;
     _onlineStream?.free();

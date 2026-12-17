@@ -25,7 +25,9 @@ import 'package:simple_live_app/models/db/history.dart';
 import 'package:simple_live_app/models/db/iptv_favorite.dart';
 import 'package:simple_live_app/models/db/iptv_tag.dart';
 import 'package:simple_live_app/models/db/iptv_playlist.dart';
+import 'package:simple_live_app/modules/iptv/player/iptv_player_controller.dart';
 import 'package:simple_live_app/modules/live_room/live_room_controller.dart';
+import 'package:simple_live_app/modules/multi_room/multi_room_controller.dart';
 import 'package:simple_live_app/modules/other/debug_log_page.dart';
 import 'package:simple_live_app/routes/app_pages.dart';
 import 'package:simple_live_app/routes/route_path.dart';
@@ -220,6 +222,7 @@ Future initWindow() async {
 }
 
 final _desktopWindowLifecycle = _DesktopWindowLifecycle();
+AppLifecycleListener? _desktopExitLifecycle;
 
 Future<void> setupDesktopWindowLifecycle() async {
   if (!(Platform.isMacOS || Platform.isWindows || Platform.isLinux)) {
@@ -229,6 +232,15 @@ Future<void> setupDesktopWindowLifecycle() async {
   if (Platform.isWindows) {
     await windowManager.setPreventClose(true);
   }
+  // macOS 使用 Cmd+Q 或系统菜单退出时不会触发窗口关闭事件，
+  // 这里接管退出请求，先释放播放器等资源再放行退出，
+  // 避免引擎退出过程中原生播放器线程竞争导致崩溃。
+  _desktopExitLifecycle ??= AppLifecycleListener(
+    onExitRequested: () async {
+      await _desktopWindowLifecycle.handleAppExitRequest();
+      return AppExitResponse.exit;
+    },
+  );
   await WidgetsBinding.instance.endOfFrame;
   Log.i("准备显示桌面窗口");
   await _desktopWindowLifecycle.restoreWindowPlacement();
@@ -244,6 +256,7 @@ class _DesktopWindowLifecycle with WindowListener {
   bool _closing = false;
   bool _restoring = false;
   Timer? _saveTimer;
+  Future<void>? _cleanupFuture;
 
   Future<void> restoreWindowPlacement() async {
     _restoring = true;
@@ -399,17 +412,32 @@ class _DesktopWindowLifecycle with WindowListener {
     if (_closing) {
       return;
     }
-    _closing = true;
-    unawaited(_closeAppGracefully());
+    unawaited(_startCleanup(closeWindow: true));
   }
 
-  Future<void> _closeAppGracefully() async {
+  /// 系统退出请求（例如 macOS 的 Cmd+Q）：此时窗口尚未关闭，
+  /// 只做资源清理并放行退出，不再重复调用 windowManager.close。
+  Future<void> handleAppExitRequest() {
+    return _startCleanup(closeWindow: false);
+  }
+
+  Future<void> _startCleanup({required bool closeWindow}) {
+    if (_closing) {
+      return _cleanupFuture ?? Future<void>.value();
+    }
+    _closing = true;
+    return _cleanupFuture = _cleanupBeforeExit(closeWindow: closeWindow);
+  }
+
+  Future<void> _cleanupBeforeExit({required bool closeWindow}) async {
     _saveTimer?.cancel();
-    await _closeStep(
-      "保存窗口位置",
-      saveWindowPlacement,
-      timeout: const Duration(milliseconds: 300),
-    );
+    if (closeWindow) {
+      await _closeStep(
+        "保存窗口位置",
+        saveWindowPlacement,
+        timeout: const Duration(milliseconds: 300),
+      );
+    }
     await _closeStep(
       "关闭播放器",
       () async {
@@ -417,8 +445,17 @@ class _DesktopWindowLifecycle with WindowListener {
           await Get.find<LiveRoomController>()
               .closePlayerResources(exitingApp: true);
         }
+        if (Get.isRegistered<IptvPlayerController>()) {
+          await Get.find<IptvPlayerController>().closeForAppExit();
+        }
+        if (Get.isRegistered<MultiRoomController>()) {
+          await Get.find<MultiRoomController>().closeForAppExit();
+        }
+        if (Get.isRegistered<LiveSubtitleService>()) {
+          await LiveSubtitleService.instance.stopForAppExit();
+        }
       },
-      timeout: const Duration(milliseconds: 4000),
+      timeout: const Duration(milliseconds: 8000),
     );
     _closeStepSync("关闭同步服务", () {
       if (Get.isRegistered<SyncService>()) {
@@ -430,6 +467,10 @@ class _DesktopWindowLifecycle with WindowListener {
       Log.disposeWriter,
       timeout: const Duration(milliseconds: 600),
     );
+
+    if (!closeWindow) {
+      return;
+    }
 
     windowManager.removeListener(this);
     if (Platform.isWindows) {

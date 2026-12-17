@@ -59,6 +59,16 @@ class MultiRoomController extends GetxController {
     }
   }
 
+  /// 应用退出时释放所有多开播放器。
+  Future<void> closeForAppExit() async {
+    for (final item in rooms) {
+      final tag = playerTag(item);
+      if (Get.isRegistered<MultiRoomPlayerController>(tag: tag)) {
+        await Get.find<MultiRoomPlayerController>(tag: tag).closeForAppExit();
+      }
+    }
+  }
+
   @override
   void onClose() {
     for (final item in rooms) {

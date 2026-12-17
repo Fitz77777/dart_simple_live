@@ -3391,9 +3391,11 @@ class PlayerController extends BaseController
         Log.e('等待播放器初始化失败：id=$playerInstanceId $error', stackTrace);
       }
     }
-    // Windows 退出前先保存 mpv handle，dispose 后用于让核心立即停止。
+    // 桌面端退出前先保存 mpv handle，dispose 后用于让核心立即停止。
     int? mpvHandle;
-    if (hasCreatedPlayer && exitingApp && Platform.isWindows) {
+    if (hasCreatedPlayer &&
+        exitingApp &&
+        (Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
       try {
         mpvHandle = await player.handle;
       } catch (_) {}
@@ -3445,7 +3447,9 @@ class PlayerController extends BaseController
       },
     );
     // 渲染上下文已同步释放，让 mpv 核心线程在进程退出/DLL 卸载前结束。
-    if (exitingApp && Platform.isWindows && mpvHandle != null) {
+    if (exitingApp &&
+        mpvHandle != null &&
+        (Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
       try {
         await MpvExitHelper.shutdown(mpvHandle);
       } catch (e) {
